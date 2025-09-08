@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Finger Balloon Pop Game</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 20px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            font-family: 'Arial', sans-serif;
+            text-align: center;
+            overflow: hidden;
+        }
+        
+        .game-container {
+            position: relative;
+            display: inline-block;
+            border-radius: 15px;
+            overflow: hidden;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+        }
+        
+        canvas {
+            display: block;
+            transform: scaleX(-1);
+        }
+        
+        video {
+            display: none;
+        }
+        
+        .ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 100;
+            color: white;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+        }
+        
+        .score {
+            font-size: 36px;
+            font-weight: bold;
+            margin-bottom: 10px;
+        }
+        
+        .timer {
+            font-size: 24px;
+        }
+        
+        .instructions {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: white;
+            font-size: 18px;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+        }
+        
+        .error-message {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(255, 0, 0, 0.8);
+            color: white;
+            padding: 30px;
+            border-radius: 15px;
+            text-align: center;
+            max-width: 500px;
+            display: none;
+        }
+        
+        .retry-btn {
+            background: #4CAF50;
+            color: white;
+            border: none;
+            padding: 12px 25px;
+            font-size: 16px;
+            border-radius: 25px;
+            cursor: pointer;
+            margin-top: 15px;
+        }
+        
+        .game-over {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0,0,0,0.8);
+            color: white;
+            padding: 40px;
+            border-radius: 15px;
+            text-align: center;
+            display: none;
+        }
+        
+        .restart-btn {
+            background: #4CAF50;
+            color: white;
+            border: none;
+            padding: 15px 30px;
+            font-size: 18px;
+            border-radius: 25px;
+            cursor: pointer;
+            margin-top: 20px;
+            transition: background 0.3s;
+        }
+        
+        .restart-btn:hover {
+            background: #45a049;
+        }
+        
+        .balloon {
+            position: absolute;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+    <div class="game-container">
+        <canvas id="output_canvas" width="1280" height="720"></canvas>
+        <video id="input_video" width="1280" height="720" autoplay muted playsinline></video>
+        
+        <div class="ui">
+            <div class="score">Score: <span id="score">0</span></div>
+            <div class="timer">Time: <span id="timer">60</span>s</div>
+        </div>
+        
+        <div class="instructions">
+            Point your index finger at the balloons to pop them!
+        </div>
+        
+        <div class="game-over" id="gameOver">
+            <h2>Game Over!</h2>
+            <div class="score">Final Score: <span id="finalScore">0</span></div>
+            <button class="restart-btn" onclick="restartGame()">Play Again</button>
+        </div>
+        
+        <div class="error-message" id="errorMessage">
+            <h2>Camera Access Required</h2>
+            <p>Please allow camera access to play the game.</p>
+            <p><strong>Instructions:</strong></p>
+            <ul style="text-align: left; margin: 15px 0;">
+                <li>Click the camera icon in your browser's address bar</li>
+                <li>Select "Allow" for camera permissions</li>
+                <li>Refresh the page if needed</li>
+                <li>Make sure no other apps are using your camera</li>
+            </ul>
+            <button class="retry-btn" onclick="retryCamera()">Try Again</button>
+        </div>
+    </div>
+
+    <script>
+        const videoElement = document.getElementById('input_video');
+        const canvasElement = document.getElementById('output_canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        
+        let gameState = {
+            score: 0,
+            timeLeft: 60,
+            gameRunning: true,
+            balloons: [],
+            particles: [],
+            flameParticles: []
+        };
+        
+        class Balloon {
+            constructor() {
+                this.x = Math.random() * (canvasElement.width - 100) + 50;
+                this.y = canvasElement.height + 50;
+                this.radius = Math.random() * 30 + 20;
+                this.speed = Math.random() * 2 + 1;
+                this.color = this.getRandomColor();
+                this.popped = false;
+            }
+            
+            getRandomColor() {
+                const colors = ['#FF6B6B', '#4ECDC4', '#45B7D1', '#96CEB4', '#FFEAA7', '#DDA0DD', '#98D8C8'];
+                return colors[Math.floor(Math.random() * colors.length)];
+            }
+            
+            update() {
+                this.y -= this.speed;
+            }
+            
+            draw(ctx) {
+                if (this.popped) return;
+                
+                ctx.save();
+                
+                // Balloon body
+                ctx.beginPath();
+                ctx.fillStyle = this.color;
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+                
+                // Balloon highlight
+                ctx.beginPath();
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+                ctx.arc(this.x - this.radius * 0.3, this.y - this.radius * 0.3, this.radius * 0.3, 0, Math.PI * 2);
+                ctx.fill();
+                
+                // Balloon string
+                ctx.beginPath();
+                ctx.strokeStyle = '#333';
+                ctx.lineWidth = 2;
+                ctx.moveTo(this.x, this.y + this.radius);
+                ctx.lineTo(this.x, this.y + this.radius + 30);
+                ctx.stroke();
+                
+                ctx.restore();
+            }
+            
+            checkCollision(fingerX, fingerY) {
+                const distance = Math.sqrt((fingerX - this.x) ** 2 + (fingerY - this.y) ** 2);
+                return distance < this.radius;
+            }
+        }
+        
+        class Particle {
+            constructor(x, y, color) {
+                this.x = x;
+                this.y = y;
+                this.vx = (Math.random() - 0.5) * 10;
+                this.vy = (Math.random() - 0.5) * 10;
+                this.life = 30;
+                this.color = color;
+            }
+            
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vy += 0.2; // gravity
+                this.life--;
+            }
+            
+            draw(ctx) {
+                ctx.save();
+                ctx.globalAlpha = this.life / 30;
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, 3, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+        
+        class FlameParticle {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.vx = (Math.random() - 0.5) * 2;
+                this.vy = -Math.random() * 3 - 1;
+                this.life = Math.random() * 20 + 10;
+                this.maxLife = this.life;
+                this.size = Math.random() * 4 + 2;
+            }
+            
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vy += 0.1;
+                this.life--;
+                this.size *= 0.98;
+            }
+            
+            draw(ctx) {
+                const alpha = this.life / this.maxLife;
+                const heat = alpha;
+                
+                ctx.save();
+                ctx.globalAlpha = alpha;
+                
+                // Create flame gradient
+                const gradient = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, this.size);
+                gradient.addColorStop(0, `rgba(255, 255, ${Math.floor(100 * heat)}, 1)`);
+                gradient.addColorStop(0.5, `rgba(255, ${Math.floor(100 + 100 * heat)}, 0, 1)`);
+                gradient.addColorStop(1, `rgba(255, 0, 0, 0.5)`);
+                
+                ctx.fillStyle = gradient;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+        
+        function spawnBalloon() {
+            if (gameState.gameRunning && Math.random() < 0.03) {
+                gameState.balloons.push(new Balloon());
+            }
+        }
+        
+        function createPopEffect(x, y, color) {
+            for (let i = 0; i < 10; i++) {
+                gameState.particles.push(new Particle(x, y, color));
+            }
+        }
+        
+        function updateGame() {
+            if (!gameState.gameRunning) return;
+            
+            // Update balloons
+            gameState.balloons = gameState.balloons.filter(balloon => {
+                balloon.update();
+                return balloon.y > -100 && !balloon.popped;
+            });
+            
+            // Update particles
+            gameState.particles = gameState.particles.filter(particle => {
+                particle.update();
+                return particle.life > 0;
+            });
+            
+            // Update flame particles
+            gameState.flameParticles = gameState.flameParticles.filter(particle => {
+                particle.update();
+                return particle.life > 0;
+            });
+            
+            spawnBalloon();
+        }
+        
+        function drawGame() {
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            
+            // Draw balloons
+            gameState.balloons.forEach(balloon => balloon.draw(canvasCtx));
+            
+            // Draw particles
+            gameState.particles.forEach(particle => particle.draw(canvasCtx));
+            
+            // Draw flame particles
+            gameState.flameParticles.forEach(particle => particle.draw(canvasCtx));
+        }
+        
+        function updateUI() {
+            document.getElementById('score').textContent = gameState.score;
+            document.getElementById('timer').textContent = gameState.timeLeft;
+        }
+        
+        function gameLoop() {
+            updateGame();
+            updateUI();
+            requestAnimationFrame(gameLoop);
+        }
+        
+        function startTimer() {
+            const timer = setInterval(() => {
+                if (!gameState.gameRunning) {
+                    clearInterval(timer);
+                    return;
+                }
+                
+                gameState.timeLeft--;
+                if (gameState.timeLeft <= 0) {
+                    endGame();
+                    clearInterval(timer);
+                }
+            }, 1000);
+        }
+        
+        function endGame() {
+            gameState.gameRunning = false;
+            document.getElementById('finalScore').textContent = gameState.score;
+            document.getElementById('gameOver').style.display = 'block';
+        }
+        
+        function restartGame() {
+            gameState = {
+                score: 0,
+                timeLeft: 60,
+                gameRunning: true,
+                balloons: [],
+                particles: [],
+                flameParticles: []
+            };
+            document.getElementById('gameOver').style.display = 'none';
+            startTimer();
+        }
+        
+        function drawHandLandmarks(landmarks) {
+            // Hand connections (bone structure)
+            const connections = [
+                [0, 1], [1, 2], [2, 3], [3, 4],          // Thumb
+                [0, 5], [5, 6], [6, 7], [7, 8],          // Index finger
+                [0, 9], [9, 10], [10, 11], [11, 12],     // Middle finger
+                [0, 13], [13, 14], [14, 15], [15, 16],   // Ring finger
+                [0, 17], [17, 18], [18, 19], [19, 20],   // Pinky
+                [5, 9], [9, 13], [13, 17]                // Palm connections
+            ];
+            
+            // Draw connections (bones)
+            canvasCtx.strokeStyle = '#00FF00';
+            canvasCtx.lineWidth = 3;
+            connections.forEach(([start, end]) => {
+                const startPoint = landmarks[start];
+                const endPoint = landmarks[end];
+                canvasCtx.beginPath();
+                canvasCtx.moveTo(startPoint.x * canvasElement.width, startPoint.y * canvasElement.height);
+                canvasCtx.lineTo(endPoint.x * canvasElement.width, endPoint.y * canvasElement.height);
+                canvasCtx.stroke();
+            });
+            
+            // Draw landmarks (joints)
+            landmarks.forEach((landmark, index) => {
+                const x = landmark.x * canvasElement.width;
+                const y = landmark.y * canvasElement.height;
+                
+                canvasCtx.beginPath();
+                // Different colors for different finger parts
+                if (index === 8) {
+                    // Index finger tip - special highlight
+                    canvasCtx.fillStyle = '#FF0000';
+                    canvasCtx.arc(x, y, 8, 0, Math.PI * 2);
+                } else if ([4, 8, 12, 16, 20].includes(index)) {
+                    // Fingertips
+                    canvasCtx.fillStyle = '#FFFF00';
+                    canvasCtx.arc(x, y, 6, 0, Math.PI * 2);
+                } else {
+                    // Other joints
+                    canvasCtx.fillStyle = '#00FF00';
+                    canvasCtx.arc(x, y, 4, 0, Math.PI * 2);
+                }
+                canvasCtx.fill();
+            });
+        }
+        
+        function drawCreepyFaceSkeleton(landmarks) {
+            // Key face landmark indices for a creepy skull effect
+            const faceOutline = [10, 151, 9, 8, 168, 6, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109, 10];
+            const leftEye = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246];
+            const rightEye = [362, 382, 381, 380, 374, 373, 390, 249, 263, 466, 388, 387, 386, 385, 384, 398];
+            const nose = [1, 2, 5, 4, 6, 168, 8, 9, 10, 151];
+            const mouth = [61, 84, 17, 314, 405, 320, 307, 375, 321, 308, 324, 318, 402, 317, 14, 87, 178, 88, 95];
+            
+            canvasCtx.save();
+            
+            // Creepy glow effect
+            canvasCtx.shadowColor = '#00FF00';
+            canvasCtx.shadowBlur = 20;
+            canvasCtx.strokeStyle = '#00FF00';
+            canvasCtx.lineWidth = 2;
+            
+            // Draw face outline as skull
+            canvasCtx.beginPath();
+            faceOutline.forEach((index, i) => {
+                if (landmarks[index]) {
+                    const x = landmarks[index].x * canvasElement.width;
+                    const y = landmarks[index].y * canvasElement.height;
+                    if (i === 0) canvasCtx.moveTo(x, y);
+                    else canvasCtx.lineTo(x, y);
+                }
+            });
+            canvasCtx.closePath();
+            canvasCtx.stroke();
+            
+            // Draw creepy eye sockets
+            [leftEye, rightEye].forEach(eye => {
+                canvasCtx.beginPath();
+                eye.forEach((index, i) => {
+                    if (landmarks[index]) {
+                        const x = landmarks[index].x * canvasElement.width;
+                        const y = landmarks[index].y * canvasElement.height;
+                        if (i === 0) canvasCtx.moveTo(x, y);
+                        else canvasCtx.lineTo(x, y);
+                    }
+                });
+                canvasCtx.closePath();
+                canvasCtx.stroke();
+                
+                // Fill eye sockets with dark green
+                canvasCtx.fillStyle = 'rgba(0, 255, 0, 0.3)';
+                canvasCtx.fill();
+            });
+            
+            // Draw skull nose cavity
+            canvasCtx.beginPath();
+            nose.forEach((index, i) => {
+                if (landmarks[index]) {
+                    const x = landmarks[index].x * canvasElement.width;
+                    const y = landmarks[index].y * canvasElement.height;
+                    if (i === 0) canvasCtx.moveTo(x, y);
+                    else canvasCtx.lineTo(x, y);
+                }
+            });
+            canvasCtx.stroke();
+            
+            // Draw creepy mouth
+            canvasCtx.beginPath();
+            mouth.forEach((index, i) => {
+                if (landmarks[index]) {
+                    const x = landmarks[index].x * canvasElement.width;
+                    const y = landmarks[index].y * canvasElement.height;
+                    if (i === 0) canvasCtx.moveTo(x, y);
+                    else canvasCtx.lineTo(x, y);
+                }
+            });
+            canvasCtx.closePath();
+            canvasCtx.stroke();
+            canvasCtx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+            canvasCtx.fill();
+            
+            // Add glowing dots for key skull features
+            const keyPoints = [10, 151, 33, 362, 1, 61, 291];
+            keyPoints.forEach(index => {
+                if (landmarks[index]) {
+                    const x = landmarks[index].x * canvasElement.width;
+                    const y = landmarks[index].y * canvasElement.height;
+                    
+                    canvasCtx.beginPath();
+                    canvasCtx.fillStyle = '#00FF00';
+                    canvasCtx.arc(x, y, 3, 0, Math.PI * 2);
+                    canvasCtx.fill();
+                }
+            });
+            
+            canvasCtx.restore();
+        }
+        
+        function onResults(results) {
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+            
+            // Draw balloons first
+            drawGame();
+            
+            // Draw creepy face skeleton if face is detected
+            if (faceResults && faceResults.multiFaceLandmarks) {
+                for (const landmarks of faceResults.multiFaceLandmarks) {
+                    drawCreepyFaceSkeleton(landmarks);
+                }
+            }
+            
+            if (results.multiHandLandmarks) {
+                for (const landmarks of results.multiHandLandmarks) {
+                    // Draw hand skeleton on top
+                    drawHandLandmarks(landmarks);
+                    
+                    if (gameState.gameRunning) {
+                        // Get index finger tip (landmark 8)
+                        const fingerTip = landmarks[8];
+                        const fingerX = fingerTip.x * canvasElement.width;
+                        const fingerY = fingerTip.y * canvasElement.height;
+                        
+                        // Add flame particles to finger tip
+                        for (let i = 0; i < 3; i++) {
+                            gameState.flameParticles.push(new FlameParticle(fingerX, fingerY));
+                        }
+                        
+                        // Check balloon collisions
+                        gameState.balloons.forEach(balloon => {
+                            if (!balloon.popped && balloon.checkCollision(fingerX, fingerY)) {
+                                balloon.popped = true;
+                                gameState.score += 10;
+                                createPopEffect(balloon.x, balloon.y, balloon.color);
+                            }
+                        });
+                    }
+                }
+            }
+            
+            canvasCtx.restore();
+        }
+        
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+        
+        hands.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+        
+        hands.onResults(onResults);
+        
+        const faceMesh = new FaceMesh({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`;
+        }});
+        
+        faceMesh.setOptions({
+            maxNumFaces: 1,
+            refineLandmarks: true,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+        
+        let faceResults = null;
+        faceMesh.onResults((results) => {
+            faceResults = results;
+        });
+        
+        function showError() {
+            document.getElementById('errorMessage').style.display = 'block';
+        }
+        
+        function hideError() {
+            document.getElementById('errorMessage').style.display = 'none';
+        }
+        
+        function retryCamera() {
+            hideError();
+            startCamera();
+        }
+        
+        function startCamera() {
+            const camera = new Camera(videoElement, {
+                onFrame: async () => {
+                    await hands.send({image: videoElement});
+                    await faceMesh.send({image: videoElement});
+                },
+                width: 1280,
+                height: 720
+            });
+            
+            camera.start().catch((error) => {
+                console.error('Camera error:', error);
+                showError();
+            });
+        }
+        
+        // Initialize camera with error handling
+        try {
+            startCamera();
+            startTimer();
+            gameLoop();
+        } catch (error) {
+            console.error('Initialization error:', error);
+            showError();
+        }
+    </script>
+</body>
+</html>
