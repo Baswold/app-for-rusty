@@ -3,17 +3,33 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Finger Balloon Pop Game</title>
+    <title>Finger Balloon Pop Game - EXTREME EDITION</title>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"></script>
     <style>
+        @keyframes pulse {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.1); }
+        }
+
+        @keyframes shake {
+            0%, 100% { transform: translateX(0); }
+            25% { transform: translateX(-10px); }
+            75% { transform: translateX(10px); }
+        }
+
+        @keyframes floatUp {
+            from { transform: translateY(0); opacity: 1; }
+            to { transform: translateY(-50px); opacity: 0; }
+        }
+
         body {
             margin: 0;
             padding: 20px;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
             font-family: 'Arial', sans-serif;
             text-align: center;
             overflow: hidden;
@@ -44,15 +60,50 @@
             color: white;
             text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
         }
-        
+
         .score {
-            font-size: 36px;
+            font-size: 42px;
             font-weight: bold;
             margin-bottom: 10px;
+            color: #FFD700;
+            text-shadow: 0 0 10px #FFD700, 2px 2px 4px rgba(0,0,0,0.8);
         }
-        
+
         .timer {
-            font-size: 24px;
+            font-size: 28px;
+            color: #00ff88;
+        }
+
+        .combo {
+            font-size: 32px;
+            color: #ff6b6b;
+            margin-top: 10px;
+            animation: pulse 0.5s infinite;
+        }
+
+        .high-score {
+            font-size: 20px;
+            color: #88ddff;
+            margin-top: 5px;
+        }
+
+        .power-up-indicator {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            z-index: 100;
+            background: rgba(0,0,0,0.7);
+            padding: 15px;
+            border-radius: 10px;
+            color: white;
+            min-width: 150px;
+        }
+
+        .power-up-active {
+            font-size: 18px;
+            color: #FFD700;
+            margin: 5px 0;
+            animation: pulse 1s infinite;
         }
         
         .instructions {
@@ -133,15 +184,22 @@
         <div class="ui">
             <div class="score">Score: <span id="score">0</span></div>
             <div class="timer">Time: <span id="timer">60</span>s</div>
+            <div class="combo" id="combo" style="display: none;">COMBO x<span id="comboCount">0</span></div>
+            <div class="high-score">High Score: <span id="highScore">0</span></div>
         </div>
-        
+
+        <div class="power-up-indicator" id="powerUpIndicator" style="display: none;">
+            <div id="powerUpText"></div>
+        </div>
+
         <div class="instructions">
-            Point your index finger at the balloons to pop them!
+            Pop balloons with your finger! Golden = Bonus, Star = Power-up, Bomb = BAD!
         </div>
         
         <div class="game-over" id="gameOver">
             <h2>Game Over!</h2>
             <div class="score">Final Score: <span id="finalScore">0</span></div>
+            <div style="font-size: 24px; margin: 15px 0; color: #88ddff;">High Score: <span id="finalHighScore">0</span></div>
             <button class="restart-btn" onclick="restartGame()">Play Again</button>
         </div>
         
@@ -170,7 +228,17 @@
             gameRunning: true,
             balloons: [],
             particles: [],
-            flameParticles: []
+            flameParticles: [],
+            combo: 0,
+            comboTimer: 0,
+            highScore: parseInt(localStorage.getItem('balloonPopHighScore') || '0'),
+            powerUps: {
+                slowMotion: { active: false, duration: 0 },
+                doublePoints: { active: false, duration: 0 },
+                fireworks: { active: false, duration: 0 }
+            },
+            difficulty: 1,
+            screenShake: 0
         };
         
         class Balloon {
@@ -178,37 +246,89 @@
                 this.x = Math.random() * (canvasElement.width - 100) + 50;
                 this.y = canvasElement.height + 50;
                 this.radius = Math.random() * 30 + 20;
-                this.speed = Math.random() * 2 + 1;
-                this.color = this.getRandomColor();
+                this.speed = (Math.random() * 2 + 1) * gameState.difficulty;
                 this.popped = false;
+                this.wobble = Math.random() * Math.PI * 2;
+
+                // Determine balloon type
+                const rand = Math.random();
+                if (rand < 0.05) {
+                    this.type = 'powerup';
+                    this.color = '#FFD700';
+                    this.powerUpType = ['slowMotion', 'doublePoints', 'fireworks'][Math.floor(Math.random() * 3)];
+                } else if (rand < 0.15) {
+                    this.type = 'golden';
+                    this.color = '#FFD700';
+                } else if (rand < 0.25) {
+                    this.type = 'bomb';
+                    this.color = '#333';
+                } else {
+                    this.type = 'normal';
+                    this.color = this.getRandomColor();
+                }
             }
-            
+
             getRandomColor() {
-                const colors = ['#FF6B6B', '#4ECDC4', '#45B7D1', '#96CEB4', '#FFEAA7', '#DDA0DD', '#98D8C8'];
+                const colors = ['#FF6B6B', '#4ECDC4', '#45B7D1', '#96CEB4', '#FFEAA7', '#DDA0DD', '#98D8C8', '#FF69B4'];
                 return colors[Math.floor(Math.random() * colors.length)];
             }
-            
+
             update() {
-                this.y -= this.speed;
+                const speedMultiplier = gameState.powerUps.slowMotion.active ? 0.3 : 1;
+                this.y -= this.speed * speedMultiplier;
+                this.wobble += 0.05;
+                this.x += Math.sin(this.wobble) * 0.5;
             }
-            
+
             draw(ctx) {
                 if (this.popped) return;
-                
+
                 ctx.save();
-                
+
+                // Special effects for different balloon types
+                if (this.type === 'golden' || this.type === 'powerup') {
+                    ctx.shadowColor = '#FFD700';
+                    ctx.shadowBlur = 20;
+                }
+
+                if (this.type === 'bomb') {
+                    ctx.shadowColor = '#ff0000';
+                    ctx.shadowBlur = 15;
+                }
+
                 // Balloon body
                 ctx.beginPath();
                 ctx.fillStyle = this.color;
                 ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
                 ctx.fill();
-                
+
                 // Balloon highlight
                 ctx.beginPath();
                 ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
                 ctx.arc(this.x - this.radius * 0.3, this.y - this.radius * 0.3, this.radius * 0.3, 0, Math.PI * 2);
                 ctx.fill();
-                
+
+                // Draw symbol based on type
+                if (this.type === 'golden') {
+                    ctx.fillStyle = '#FF8C00';
+                    ctx.font = `${this.radius}px Arial`;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText('$', this.x, this.y);
+                } else if (this.type === 'bomb') {
+                    ctx.fillStyle = '#ff0000';
+                    ctx.font = `${this.radius}px Arial`;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText('X', this.x, this.y);
+                } else if (this.type === 'powerup') {
+                    ctx.fillStyle = '#fff';
+                    ctx.font = `${this.radius}px Arial`;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText('★', this.x, this.y);
+                }
+
                 // Balloon string
                 ctx.beginPath();
                 ctx.strokeStyle = '#333';
@@ -216,10 +336,10 @@
                 ctx.moveTo(this.x, this.y + this.radius);
                 ctx.lineTo(this.x, this.y + this.radius + 30);
                 ctx.stroke();
-                
+
                 ctx.restore();
             }
-            
+
             checkCollision(fingerX, fingerY) {
                 const distance = Math.sqrt((fingerX - this.x) ** 2 + (fingerY - this.y) ** 2);
                 return distance < this.radius;
@@ -264,7 +384,7 @@
                 this.maxLife = this.life;
                 this.size = Math.random() * 4 + 2;
             }
-            
+
             update() {
                 this.x += this.vx;
                 this.y += this.vy;
@@ -272,20 +392,20 @@
                 this.life--;
                 this.size *= 0.98;
             }
-            
+
             draw(ctx) {
                 const alpha = this.life / this.maxLife;
                 const heat = alpha;
-                
+
                 ctx.save();
                 ctx.globalAlpha = alpha;
-                
+
                 // Create flame gradient
                 const gradient = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, this.size);
                 gradient.addColorStop(0, `rgba(255, 255, ${Math.floor(100 * heat)}, 1)`);
                 gradient.addColorStop(0.5, `rgba(255, ${Math.floor(100 + 100 * heat)}, 0, 1)`);
                 gradient.addColorStop(1, `rgba(255, 0, 0, 0.5)`);
-                
+
                 ctx.fillStyle = gradient;
                 ctx.beginPath();
                 ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
@@ -293,41 +413,285 @@
                 ctx.restore();
             }
         }
+
+        class ExplosionParticle {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.vx = (Math.random() - 0.5) * 15;
+                this.vy = (Math.random() - 0.5) * 15;
+                this.life = 60;
+                this.maxLife = this.life;
+                this.size = Math.random() * 8 + 4;
+                this.color = `hsl(${Math.random() * 360}, 100%, 50%)`;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vy += 0.3;
+                this.vx *= 0.98;
+                this.life--;
+                this.size *= 0.97;
+            }
+
+            draw(ctx) {
+                const alpha = this.life / this.maxLife;
+                ctx.save();
+                ctx.globalAlpha = alpha;
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
         
+        // Sound generation functions
+        const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+
+        function playPopSound(frequency = 800) {
+            const oscillator = audioContext.createOscillator();
+            const gainNode = audioContext.createGain();
+
+            oscillator.connect(gainNode);
+            gainNode.connect(audioContext.destination);
+
+            oscillator.frequency.value = frequency;
+            oscillator.type = 'sine';
+
+            gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.1);
+
+            oscillator.start(audioContext.currentTime);
+            oscillator.stop(audioContext.currentTime + 0.1);
+        }
+
+        function playBombSound() {
+            const oscillator = audioContext.createOscillator();
+            const gainNode = audioContext.createGain();
+
+            oscillator.connect(gainNode);
+            gainNode.connect(audioContext.destination);
+
+            oscillator.frequency.setValueAtTime(200, audioContext.currentTime);
+            oscillator.frequency.exponentialRampToValueAtTime(50, audioContext.currentTime + 0.3);
+            oscillator.type = 'sawtooth';
+
+            gainNode.gain.setValueAtTime(0.4, audioContext.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.3);
+
+            oscillator.start(audioContext.currentTime);
+            oscillator.stop(audioContext.currentTime + 0.3);
+        }
+
+        function playPowerUpSound() {
+            const oscillator = audioContext.createOscillator();
+            const gainNode = audioContext.createGain();
+
+            oscillator.connect(gainNode);
+            gainNode.connect(audioContext.destination);
+
+            oscillator.frequency.setValueAtTime(400, audioContext.currentTime);
+            oscillator.frequency.exponentialRampToValueAtTime(1200, audioContext.currentTime + 0.2);
+            oscillator.type = 'square';
+
+            gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.2);
+
+            oscillator.start(audioContext.currentTime);
+            oscillator.stop(audioContext.currentTime + 0.2);
+        }
+
         function spawnBalloon() {
-            if (gameState.gameRunning && Math.random() < 0.03) {
+            const spawnRate = 0.03 + (gameState.difficulty - 1) * 0.01;
+            if (gameState.gameRunning && Math.random() < spawnRate) {
                 gameState.balloons.push(new Balloon());
             }
         }
-        
-        function createPopEffect(x, y, color) {
-            for (let i = 0; i < 10; i++) {
+
+        function createPopEffect(x, y, color, isSpecial = false) {
+            const particleCount = isSpecial ? 20 : 10;
+            for (let i = 0; i < particleCount; i++) {
                 gameState.particles.push(new Particle(x, y, color));
+            }
+            if (isSpecial) {
+                for (let i = 0; i < 10; i++) {
+                    gameState.particles.push(new ExplosionParticle(x, y));
+                }
+            }
+        }
+
+        function updateCombo() {
+            if (gameState.comboTimer > 0) {
+                gameState.comboTimer--;
+                if (gameState.comboTimer === 0) {
+                    gameState.combo = 0;
+                    document.getElementById('combo').style.display = 'none';
+                }
+            }
+        }
+
+        function addToCombo() {
+            gameState.combo++;
+            gameState.comboTimer = 120; // 2 seconds at 60fps
+            if (gameState.combo > 1) {
+                document.getElementById('combo').style.display = 'block';
+                document.getElementById('comboCount').textContent = gameState.combo;
+            }
+        }
+
+        function activatePowerUp(type) {
+            gameState.powerUps[type].active = true;
+            gameState.powerUps[type].duration = 300; // 5 seconds at 60fps
+            updatePowerUpDisplay();
+            playPowerUpSound();
+        }
+
+        function updatePowerUps() {
+            let anyActive = false;
+            for (const [key, powerUp] of Object.entries(gameState.powerUps)) {
+                if (powerUp.active) {
+                    powerUp.duration--;
+                    anyActive = true;
+                    if (powerUp.duration <= 0) {
+                        powerUp.active = false;
+                    }
+                }
+            }
+
+            if (anyActive) {
+                updatePowerUpDisplay();
+            } else {
+                document.getElementById('powerUpIndicator').style.display = 'none';
+            }
+
+            // Fireworks mode - auto pop balloons
+            if (gameState.powerUps.fireworks.active) {
+                gameState.balloons.forEach(balloon => {
+                    if (!balloon.popped && Math.random() < 0.05) {
+                        handleBalloonPop(balloon);
+                    }
+                });
+            }
+        }
+
+        function updatePowerUpDisplay() {
+            const indicator = document.getElementById('powerUpIndicator');
+            const text = document.getElementById('powerUpText');
+            let display = '';
+
+            if (gameState.powerUps.slowMotion.active) {
+                display += `⏰ Slow Motion: ${Math.ceil(gameState.powerUps.slowMotion.duration / 60)}s<br>`;
+            }
+            if (gameState.powerUps.doublePoints.active) {
+                display += `💰 Double Points: ${Math.ceil(gameState.powerUps.doublePoints.duration / 60)}s<br>`;
+            }
+            if (gameState.powerUps.fireworks.active) {
+                display += `🎆 Fireworks: ${Math.ceil(gameState.powerUps.fireworks.duration / 60)}s<br>`;
+            }
+
+            if (display) {
+                text.innerHTML = display;
+                indicator.style.display = 'block';
+            } else {
+                indicator.style.display = 'none';
             }
         }
         
+        function handleBalloonPop(balloon) {
+            balloon.popped = true;
+
+            switch (balloon.type) {
+                case 'normal':
+                    let points = 10;
+                    if (gameState.combo > 1) {
+                        points *= Math.min(gameState.combo, 5);
+                    }
+                    if (gameState.powerUps.doublePoints.active) {
+                        points *= 2;
+                    }
+                    gameState.score += points;
+                    createPopEffect(balloon.x, balloon.y, balloon.color);
+                    playPopSound(800);
+                    addToCombo();
+                    break;
+
+                case 'golden':
+                    let goldenPoints = 50;
+                    if (gameState.combo > 1) {
+                        goldenPoints *= Math.min(gameState.combo, 5);
+                    }
+                    if (gameState.powerUps.doublePoints.active) {
+                        goldenPoints *= 2;
+                    }
+                    gameState.score += goldenPoints;
+                    createPopEffect(balloon.x, balloon.y, balloon.color, true);
+                    playPopSound(1200);
+                    addToCombo();
+                    gameState.screenShake = 10;
+                    break;
+
+                case 'bomb':
+                    gameState.score = Math.max(0, gameState.score - 30);
+                    createPopEffect(balloon.x, balloon.y, '#ff0000', true);
+                    playBombSound();
+                    gameState.combo = 0;
+                    gameState.comboTimer = 0;
+                    document.getElementById('combo').style.display = 'none';
+                    gameState.screenShake = 20;
+                    break;
+
+                case 'powerup':
+                    activatePowerUp(balloon.powerUpType);
+                    createPopEffect(balloon.x, balloon.y, balloon.color, true);
+                    addToCombo();
+                    break;
+            }
+        }
+
         function updateGame() {
             if (!gameState.gameRunning) return;
-            
+
+            // Update difficulty every 10 seconds
+            gameState.difficulty = 1 + Math.floor((60 - gameState.timeLeft) / 10) * 0.3;
+
             // Update balloons
             gameState.balloons = gameState.balloons.filter(balloon => {
                 balloon.update();
+                // Penalize missed balloons (except bombs)
+                if (balloon.y < -100 && !balloon.popped && balloon.type !== 'bomb') {
+                    if (balloon.type === 'golden') {
+                        // Missing golden balloons hurts more
+                        gameState.score = Math.max(0, gameState.score - 10);
+                    }
+                    gameState.combo = 0;
+                    gameState.comboTimer = 0;
+                    document.getElementById('combo').style.display = 'none';
+                }
                 return balloon.y > -100 && !balloon.popped;
             });
-            
+
             // Update particles
             gameState.particles = gameState.particles.filter(particle => {
                 particle.update();
                 return particle.life > 0;
             });
-            
+
             // Update flame particles
             gameState.flameParticles = gameState.flameParticles.filter(particle => {
                 particle.update();
                 return particle.life > 0;
             });
-            
+
+            updateCombo();
+            updatePowerUps();
             spawnBalloon();
+
+            // Update screen shake
+            if (gameState.screenShake > 0) {
+                gameState.screenShake--;
+            }
         }
         
         function drawGame() {
@@ -346,6 +710,13 @@
         function updateUI() {
             document.getElementById('score').textContent = gameState.score;
             document.getElementById('timer').textContent = gameState.timeLeft;
+            document.getElementById('highScore').textContent = gameState.highScore;
+
+            // Update high score
+            if (gameState.score > gameState.highScore) {
+                gameState.highScore = gameState.score;
+                localStorage.setItem('balloonPopHighScore', gameState.highScore.toString());
+            }
         }
         
         function gameLoop() {
@@ -372,19 +743,33 @@
         function endGame() {
             gameState.gameRunning = false;
             document.getElementById('finalScore').textContent = gameState.score;
+            document.getElementById('finalHighScore').textContent = gameState.highScore;
             document.getElementById('gameOver').style.display = 'block';
         }
         
         function restartGame() {
+            const currentHighScore = gameState.highScore;
             gameState = {
                 score: 0,
                 timeLeft: 60,
                 gameRunning: true,
                 balloons: [],
                 particles: [],
-                flameParticles: []
+                flameParticles: [],
+                combo: 0,
+                comboTimer: 0,
+                highScore: currentHighScore,
+                powerUps: {
+                    slowMotion: { active: false, duration: 0 },
+                    doublePoints: { active: false, duration: 0 },
+                    fireworks: { active: false, duration: 0 }
+                },
+                difficulty: 1,
+                screenShake: 0
             };
             document.getElementById('gameOver').style.display = 'none';
+            document.getElementById('combo').style.display = 'none';
+            document.getElementById('powerUpIndicator').style.display = 'none';
             startTimer();
         }
         
@@ -529,47 +914,54 @@
         
         function onResults(results) {
             canvasCtx.save();
+
+            // Apply screen shake effect
+            if (gameState.screenShake > 0) {
+                const shakeX = (Math.random() - 0.5) * gameState.screenShake;
+                const shakeY = (Math.random() - 0.5) * gameState.screenShake;
+                canvasCtx.translate(shakeX, shakeY);
+            }
+
             canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
             canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
-            
+
             // Draw balloons first
             drawGame();
-            
+
             // Draw creepy face skeleton if face is detected
             if (faceResults && faceResults.multiFaceLandmarks) {
                 for (const landmarks of faceResults.multiFaceLandmarks) {
                     drawCreepyFaceSkeleton(landmarks);
                 }
             }
-            
+
             if (results.multiHandLandmarks) {
                 for (const landmarks of results.multiHandLandmarks) {
                     // Draw hand skeleton on top
                     drawHandLandmarks(landmarks);
-                    
+
                     if (gameState.gameRunning) {
                         // Get index finger tip (landmark 8)
                         const fingerTip = landmarks[8];
                         const fingerX = fingerTip.x * canvasElement.width;
                         const fingerY = fingerTip.y * canvasElement.height;
-                        
+
                         // Add flame particles to finger tip
-                        for (let i = 0; i < 3; i++) {
+                        const flameCount = gameState.powerUps.fireworks.active ? 10 : 3;
+                        for (let i = 0; i < flameCount; i++) {
                             gameState.flameParticles.push(new FlameParticle(fingerX, fingerY));
                         }
-                        
+
                         // Check balloon collisions
                         gameState.balloons.forEach(balloon => {
                             if (!balloon.popped && balloon.checkCollision(fingerX, fingerY)) {
-                                balloon.popped = true;
-                                gameState.score += 10;
-                                createPopEffect(balloon.x, balloon.y, balloon.color);
+                                handleBalloonPop(balloon);
                             }
                         });
                     }
                 }
             }
-            
+
             canvasCtx.restore();
         }
         
